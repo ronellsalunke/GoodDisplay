@@ -4,7 +4,7 @@ import PackageDescription
 let package = Package(
     name: "GoodDisplay",
     platforms: [
-        .macOS(.v13)
+        .macOS(.v14)
     ],
     targets: [
         .target(
@@ -24,6 +24,12 @@ let package = Package(
             dependencies: ["DDCCore"],
             path: "Sources/GoodDisplay",
             linkerSettings: [
+                .unsafeFlags([
+                    "-Xlinker", "-platform_version",
+                    "-Xlinker", "macos",
+                    "-Xlinker", "14.0",
+                    "-Xlinker", "27.0"
+                ]),
                 .linkedFramework("AppKit"),
                 .linkedFramework("CoreGraphics"),
                 .linkedFramework("IOKit"),

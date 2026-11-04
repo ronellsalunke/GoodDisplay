@@ -7,6 +7,8 @@ A minimal macOS menu bar app for two jobs:
 
 Resolution and scaling stay with macOS.
 
+Requires macOS 14 or later.
+
 ## Install
 
 1. Open `Good Display.dmg`.

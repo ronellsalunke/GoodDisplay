@@ -96,7 +96,6 @@ struct MenuContentView: View {
 private struct DisplaySection: View {
     let display: ManagedDisplay
     @ObservedObject var manager: DisplayManager
-
     private var percent: Int {
         Int((display.brightness * 100).rounded())
     }
@@ -136,21 +135,14 @@ private struct DisplaySection: View {
 
             Spacer(minLength: 8)
 
-            Toggle("", isOn: Binding(
+            NativeSwitch(isOn: Binding(
                 get: { display.isEnabled },
                 set: { manager.setEnabled(display, $0) }
             ))
-            .toggleStyle(.switch)
-            .controlSize(.small)
-            .labelsHidden()
             .accessibilityLabel("Turn \(display.name) on or off")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .background(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(Color.primary.opacity(display.isEnabled ? 0.075 : 0.045))
-        )
     }
 
     private var brightnessControls: some View {
@@ -184,62 +176,81 @@ private struct DisplaySection: View {
     }
 }
 
-private struct BrightnessSlider: View {
+private struct BrightnessSlider: NSViewRepresentable {
     let value: Double
     let onChange: (Double) -> Void
 
-    private let knobSize: CGFloat = 17
+    func makeNSView(context: Context) -> NSSlider {
+        let slider = NSSlider(
+            value: value,
+            minValue: 0,
+            maxValue: 1,
+            target: context.coordinator,
+            action: #selector(Coordinator.valueChanged(_:))
+        )
+        slider.isContinuous = true
+        slider.setAccessibilityLabel("Brightness")
+        return slider
+    }
 
-    var body: some View {
-        GeometryReader { geometry in
-            let width = geometry.size.width
-            let travel = max(1, width - knobSize)
-            let fraction = CGFloat(max(0, min(1, value)))
-
-            ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(Color.primary.opacity(0.17))
-                    .frame(height: 5)
-                    .padding(.horizontal, knobSize / 2)
-
-                Capsule()
-                    .fill(Color.primary.opacity(0.85))
-                    .frame(width: knobSize / 2 + fraction * travel, height: 5)
-                    .padding(.leading, knobSize / 2)
-
-                Circle()
-                    .fill(Color.white)
-                    .overlay(
-                        Circle().stroke(Color.black.opacity(0.14), lineWidth: 0.5)
-                    )
-                    .shadow(color: .black.opacity(0.22), radius: 1.5, y: 1)
-                    .frame(width: knobSize, height: knobSize)
-                    .offset(x: fraction * travel)
-            }
-            .frame(height: knobSize)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { gesture in
-                        let fraction = (gesture.location.x - knobSize / 2) / travel
-                        onChange(Double(min(1, max(0, fraction))))
-                    }
-            )
+    func updateNSView(_ slider: NSSlider, context: Context) {
+        context.coordinator.onChange = onChange
+        if abs(slider.doubleValue - value) > 0.0001 {
+            slider.doubleValue = value
         }
-        .frame(height: knobSize)
-        .accessibilityElement()
-        .accessibilityLabel("Brightness")
-        .accessibilityValue("\(Int((value * 100).rounded())) percent")
-        .accessibilityAdjustableAction { direction in
-            let step = 1.0 / 16.0
-            switch direction {
-            case .increment:
-                onChange(min(1, value + step))
-            case .decrement:
-                onChange(max(0, value - step))
-            @unknown default:
-                break
-            }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onChange: onChange)
+    }
+
+    final class Coordinator: NSObject {
+        var onChange: (Double) -> Void
+
+        init(onChange: @escaping (Double) -> Void) {
+            self.onChange = onChange
+        }
+
+        @objc func valueChanged(_ sender: NSSlider) {
+            onChange(sender.doubleValue)
+        }
+    }
+}
+
+private struct NativeSwitch: NSViewRepresentable {
+    @Binding var isOn: Bool
+
+    func makeNSView(context: Context) -> NSSwitch {
+        let control = NSSwitch()
+        // The popover focuses its first control on open, which draws a focus
+        // ring that makes the off state look like an empty outline.
+        control.refusesFirstResponder = true
+        control.target = context.coordinator
+        control.action = #selector(Coordinator.valueChanged(_:))
+        return control
+    }
+
+    func updateNSView(_ control: NSSwitch, context: Context) {
+        context.coordinator.isOn = $isOn
+        let desired: NSControl.StateValue = isOn ? .on : .off
+        if control.state != desired {
+            control.state = desired
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(isOn: $isOn)
+    }
+
+    final class Coordinator: NSObject {
+        var isOn: Binding<Bool>
+
+        init(isOn: Binding<Bool>) {
+            self.isOn = isOn
+        }
+
+        @objc func valueChanged(_ sender: NSSwitch) {
+            isOn.wrappedValue = sender.state == .on
         }
     }
 }

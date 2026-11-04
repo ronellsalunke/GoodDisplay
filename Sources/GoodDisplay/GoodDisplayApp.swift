@@ -23,8 +23,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         manager.start()
 
         let content = NSHostingController(
-            rootView: MenuContentView().environmentObject(manager)
+            rootView: MenuContentView()
+                .environmentObject(manager)
         )
+        // Without this, NSPopover measures the SwiftUI content after showing
+        // and places the window well below the menu bar.
+        content.sizingOptions = [.preferredContentSize]
         popover.behavior = .transient
         popover.contentViewController = content
         popover.delegate = self
@@ -58,6 +62,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func popoverDidShow(_ notification: Notification) {
         manager.popoverOpened()
+        // Opening a popover focuses its first control, which draws a focus
+        // ring over the switch or footer button. Clear it.
+        popover.contentViewController?.view.window?.makeFirstResponder(nil)
     }
 
     func popoverDidClose(_ notification: Notification) {
