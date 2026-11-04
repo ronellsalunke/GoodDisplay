@@ -1,0 +1,16 @@
+# Swift Package Manager
+.build/
+
+# Build output and packaged artifacts
+build/
+
+# Xcode
+.swiftpm/
+xcuserdata/
+*.xcuserstate
+
+# Logs and screenshots
+*.log
+
+# macOS
+.DS_Store
