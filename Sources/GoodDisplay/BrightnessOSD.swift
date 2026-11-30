@@ -53,16 +53,25 @@ final class BrightnessOSD {
 
         let connection = NSXPCConnection(machServiceName: "com.apple.OSDUIHelper", options: [])
         connection.remoteObjectInterface = NSXPCInterface(with: OSDUIHelperProtocol.self)
-        connection.interruptionHandler = { [weak self] in
-            DispatchQueue.main.async { self?.reset() }
+        connection.interruptionHandler = { [weak self, weak connection] in
+            DispatchQueue.main.async {
+                guard let connection else { return }
+                self?.reset(connection: connection)
+            }
         }
-        connection.invalidationHandler = { [weak self] in
-            DispatchQueue.main.async { self?.reset() }
+        connection.invalidationHandler = { [weak self, weak connection] in
+            DispatchQueue.main.async {
+                guard let connection else { return }
+                self?.reset(connection: connection)
+            }
         }
         connection.resume()
 
-        guard let proxy = connection.remoteObjectProxyWithErrorHandler({ [weak self] _ in
-            DispatchQueue.main.async { self?.reset() }
+        guard let proxy = connection.remoteObjectProxyWithErrorHandler({ [weak self, weak connection] _ in
+            DispatchQueue.main.async {
+                guard let connection else { return }
+                self?.reset(connection: connection)
+            }
         }) as? OSDUIHelperProtocol else {
             connection.invalidate()
             return nil
@@ -73,10 +82,11 @@ final class BrightnessOSD {
         return proxy
     }
 
-    private func reset() {
-        connection?.invalidate()
-        connection = nil
-        proxy = nil
+    private func reset(connection: NSXPCConnection) {
+        guard self.connection === connection else { return }
+        self.connection?.invalidate()
+        self.connection = nil
+        self.proxy = nil
     }
 
     deinit {

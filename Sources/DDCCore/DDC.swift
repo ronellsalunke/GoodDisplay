@@ -92,12 +92,15 @@ public final class DDCService {
             }
             guard readResult == kIOReturnSuccess else { continue }
             guard checksum(0x50, reply, 0..<10) == reply[10] else { continue }
+            // Validate VCP Feature Reply: opcode 0x02, result 0x00 (no error),
+            // matching VCP command code, positive maximum, and in-range value.
+            guard reply[2] == 0x02, reply[3] == 0x00, reply[4] == command else { continue }
 
             let maxValue = UInt16(reply[6]) << 8 | UInt16(reply[7])
             let current = UInt16(reply[8]) << 8 | UInt16(reply[9])
-            if maxValue > 0 {
-                maximumValue = maxValue
-            }
+            guard maxValue > 0, current <= maxValue else { continue }
+
+            maximumValue = maxValue
             return (current, maxValue)
         }
         return nil
@@ -109,14 +112,18 @@ public final class DDCService {
         packet[5] = checksum(initial, packet, 0..<5)
 
         usleep(10_000)
-        var result: IOReturn = kIOReturnError
-        for _ in 0..<2 {
-            result = packet.withUnsafeMutableBytes { buffer in
+        for attempt in 0..<2 {
+            if attempt > 0 {
+                usleep(20_000)
+            }
+            let result = packet.withUnsafeMutableBytes { buffer in
                 IOAVServiceWriteI2C(handle, chipAddress, dataAddress, buffer.baseAddress, UInt32(buffer.count))
             }
-            usleep(5_000)
+            if result == kIOReturnSuccess {
+                return true
+            }
         }
-        return result == kIOReturnSuccess
+        return false
     }
 
     private func checksum(_ initial: UInt8, _ data: [UInt8], _ range: Range<Int>) -> UInt8 {
@@ -129,11 +136,26 @@ public final class DDCService {
 }
 
 public enum DDCDiscovery {
+    private struct FramebufferEntry {
+        let path: String
+        let controllerName: String?
+        let busID: UInt64?
+    }
+
+    private struct ProxyCandidate {
+        let entry: io_service_t?
+        let directFramebufferPath: String?
+        let controllerName: String?
+        let ancestorIDs: Set<UInt64>
+    }
+
     /// Returns DDC services keyed by the framebuffer registry path.
     /// The path matches `IODisplayLocation` from CoreDisplay's display info.
     ///
-    /// The registry walk pairs each framebuffer (AppleCLCD2) with the
-    /// DCPAVServiceProxy that follows it in the IOService plane.
+    /// Pairs each external `DCPAVServiceProxy` with its framebuffer (`AppleCLCD*`
+    /// or `IOMobileFramebufferShim*`) via their I/O Registry parent chains and
+    /// display controller relationship (for example, `dispext0:dcpav-service-epic:0`
+    /// paired with `dispext0@.../AppleCLCD2` under the same IO bus ancestor).
     public static func externalServices() -> [String: DDCService] {
         walk(createServices: true).services
     }
@@ -160,9 +182,15 @@ public enum DDCDiscovery {
         }
         defer { IOObjectRelease(iterator) }
 
-        var services: [String: DDCService] = [:]
-        var locations: Set<String> = []
-        var framebufferPath: String?
+        var framebuffers: [FramebufferEntry] = []
+        var proxies: [ProxyCandidate] = []
+        defer {
+            for proxy in proxies {
+                if let entry = proxy.entry {
+                    IOObjectRelease(entry)
+                }
+            }
+        }
 
         while true {
             let entry = IOIteratorNext(iterator)
@@ -170,24 +198,175 @@ public enum DDCDiscovery {
             defer { IOObjectRelease(entry) }
 
             let name = registryName(entry)
-            if name.hasPrefix("AppleCLCD") || name.hasPrefix("IOMobileFramebufferShim") {
-                framebufferPath = registryPath(entry)
+            if isFramebufferName(name) {
+                guard let path = registryPath(entry) else { continue }
+                let (controllerName, busID) = framebufferContext(entry)
+                framebuffers.append(FramebufferEntry(path: path, controllerName: controllerName, busID: busID))
                 continue
             }
 
             guard name == "DCPAVServiceProxy",
-                  stringProperty(entry, "Location") == "External",
-                  let location = framebufferPath
+                  stringProperty(entry, "Location") == "External"
             else { continue }
 
+            let (directPath, controllerName, ancestorIDs) = proxyContext(entry)
+            var retainedEntry: io_service_t?
+            if createServices {
+                IOObjectRetain(entry)
+                retainedEntry = entry
+            }
+            proxies.append(ProxyCandidate(
+                entry: retainedEntry,
+                directFramebufferPath: directPath,
+                controllerName: controllerName,
+                ancestorIDs: ancestorIDs
+            ))
+        }
+
+        var services: [String: DDCService] = [:]
+        var locations: Set<String> = []
+
+        for proxy in proxies {
+            guard let location = resolveFramebufferPath(for: proxy, framebuffers: framebuffers) else {
+                continue
+            }
             locations.insert(location)
             guard createServices,
+                  services[location] == nil,
+                  let entry = proxy.entry,
                   let handle = IOAVServiceCreateWithService(kCFAllocatorDefault, entry)
             else { continue }
 
             services[location] = DDCService(handle: handle, location: location)
         }
         return (services, locations)
+    }
+
+    private static func isFramebufferName(_ name: String) -> Bool {
+        name.hasPrefix("AppleCLCD") || name.hasPrefix("IOMobileFramebufferShim")
+    }
+
+    private static func framebufferContext(_ entry: io_registry_entry_t) -> (controllerName: String?, busID: UInt64?) {
+        var parent: io_registry_entry_t = IO_OBJECT_NULL
+        guard IORegistryEntryGetParentEntry(entry, kIOServicePlane, &parent) == KERN_SUCCESS,
+              parent != IO_OBJECT_NULL
+        else { return (nil, nil) }
+        defer { IOObjectRelease(parent) }
+
+        let controllerName = registryName(parent)
+        var grandparent: io_registry_entry_t = IO_OBJECT_NULL
+        var busID: UInt64?
+        if IORegistryEntryGetParentEntry(parent, kIOServicePlane, &grandparent) == KERN_SUCCESS,
+           grandparent != IO_OBJECT_NULL {
+            busID = registryEntryID(grandparent)
+            IOObjectRelease(grandparent)
+        }
+        return (controllerName.isEmpty ? nil : controllerName, busID)
+    }
+
+    private static func proxyContext(
+        _ entry: io_registry_entry_t
+    ) -> (directFramebufferPath: String?, controllerName: String?, ancestorIDs: Set<UInt64>) {
+        var directFramebufferPath: String?
+        var epicController: String?
+        var dcpController: String?
+        var ancestorIDs: Set<UInt64> = []
+
+        var current = entry
+        var shouldReleaseCurrent = false
+        for _ in 0..<32 {
+            var parent: io_registry_entry_t = IO_OBJECT_NULL
+            let status = IORegistryEntryGetParentEntry(current, kIOServicePlane, &parent)
+            if shouldReleaseCurrent {
+                IOObjectRelease(current)
+                shouldReleaseCurrent = false
+            }
+            guard status == KERN_SUCCESS, parent != IO_OBJECT_NULL else {
+                break
+            }
+            current = parent
+            shouldReleaseCurrent = true
+
+            if let id = registryEntryID(current) {
+                ancestorIDs.insert(id)
+            }
+
+            let name = registryName(current)
+            if directFramebufferPath == nil, isFramebufferName(name) {
+                directFramebufferPath = registryPath(current)
+            }
+            if epicController == nil {
+                epicController = epicControllerName(current, fallbackName: name)
+            }
+            if dcpController == nil {
+                dcpController = dcpControllerName(from: name)
+            }
+        }
+        if shouldReleaseCurrent {
+            IOObjectRelease(current)
+        }
+
+        return (directFramebufferPath, epicController ?? dcpController, ancestorIDs)
+    }
+
+    private static func resolveFramebufferPath(
+        for proxy: ProxyCandidate,
+        framebuffers: [FramebufferEntry]
+    ) -> String? {
+        if let direct = proxy.directFramebufferPath {
+            return direct
+        }
+        guard let controllerName = proxy.controllerName else {
+            return nil
+        }
+
+        let sameBus = framebuffers.filter { fb in
+            fb.controllerName == controllerName
+                && fb.busID.map { proxy.ancestorIDs.contains($0) } == true
+        }
+        guard sameBus.count == 1 else {
+            return nil
+        }
+        return sameBus[0].path
+    }
+
+    private static func epicControllerName(_ entry: io_registry_entry_t, fallbackName: String) -> String? {
+        let candidate = stringProperty(entry, "interface-name") ?? fallbackName
+        guard let colonIndex = candidate.firstIndex(of: ":") else { return nil }
+        let prefix = candidate[..<colonIndex]
+        guard prefix.hasPrefix("disp") else { return nil }
+        return String(prefix)
+    }
+
+    private static func dcpControllerName(from name: String) -> String? {
+        if name == "dcp" {
+            return "disp0"
+        }
+        if name.hasPrefix("dcpext") {
+            let suffix = name.dropFirst("dcpext".count)
+            if suffix.isEmpty {
+                return "dispext0"
+            }
+            if suffix.allSatisfy(\.isNumber) {
+                return "dispext\(suffix)"
+            }
+            return nil
+        }
+        if name.hasPrefix("dcp") {
+            let suffix = name.dropFirst("dcp".count)
+            if !suffix.isEmpty, suffix.allSatisfy(\.isNumber) {
+                return "disp\(suffix)"
+            }
+        }
+        return nil
+    }
+
+    private static func registryEntryID(_ entry: io_registry_entry_t) -> UInt64? {
+        var entryID: UInt64 = 0
+        guard IORegistryEntryGetRegistryEntryID(entry, &entryID) == KERN_SUCCESS else {
+            return nil
+        }
+        return entryID
     }
 
     private static func stringProperty(_ entry: io_service_t, _ key: String) -> String? {

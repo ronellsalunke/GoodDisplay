@@ -24,6 +24,9 @@ let package = Package(
             dependencies: ["DDCCore"],
             path: "Sources/GoodDisplay",
             linkerSettings: [
+                // Swift 6.4's default SwiftBuild backend stamps sdk=14.0
+                // (matching minos) instead of the active macOS SDK, which
+                // disables Liquid Glass styling on macOS 26+.
                 .unsafeFlags([
                     "-Xlinker", "-platform_version",
                     "-Xlinker", "macos",

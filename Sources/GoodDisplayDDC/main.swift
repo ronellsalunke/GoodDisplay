@@ -22,18 +22,11 @@ let command = arguments[1]
 let location = arguments[2]
 let services = DDCDiscovery.externalServices()
 
-// Prefer the exact framebuffer the app asked for. Fall back to the only
-// external service when the registry path changed after a reconnect.
-let service: DDCService?
-if let exact = services[location] {
-    service = exact
-} else if services.count == 1 {
-    service = services.values.first
-} else {
-    service = nil
+// Fail closed when the requested framebuffer location is not present so a
+// command can never land on a different external monitor.
+guard let service = services[location] else {
+    fail("no DDC service for \(location)")
 }
-
-guard let service else { fail("no DDC service for \(location)") }
 
 switch command {
 case "read":

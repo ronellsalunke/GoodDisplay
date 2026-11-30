@@ -4,8 +4,10 @@ import SwiftUI
 struct MenuContentView: View {
     @EnvironmentObject private var manager: DisplayManager
 
+    static let menuWidth: CGFloat = 320
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             if manager.displays.isEmpty {
                 HStack(spacing: 8) {
                     Image(systemName: "display.slash")
@@ -14,9 +16,14 @@ struct MenuContentView: View {
                 .font(.system(size: 13))
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 6)
                 .padding(.vertical, 6)
             } else {
-                ForEach(manager.displays) { display in
+                ForEach(Array(manager.displays.enumerated()), id: \.element.id) { index, display in
+                    if index > 0 {
+                        Divider()
+                            .padding(.horizontal, 6)
+                    }
                     DisplaySection(display: display, manager: manager)
                 }
             }
@@ -37,68 +44,16 @@ struct MenuContentView: View {
                         .fill(Color.orange.opacity(0.12))
                 )
             }
-
-            Divider()
-                .padding(.top, 2)
-
-            footer
         }
-        .padding(13)
-        .frame(width: 356)
-    }
-
-    private var footer: some View {
-        HStack(spacing: 7) {
-            if manager.accessibilityGranted, manager.keyboardTapActive {
-                Image(systemName: "keyboard")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                Text("Brightness keys control the display under the pointer")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(2)
-            } else if manager.accessibilityGranted {
-                Button {
-                    manager.restartKeyboardTap()
-                } label: {
-                    Label("Keyboard control unavailable — Retry", systemImage: "exclamationmark.triangle.fill")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.orange)
-                }
-                .buttonStyle(.plain)
-            } else {
-                Button {
-                    manager.requestAccessibility()
-                } label: {
-                    Label("Enable brightness keys", systemImage: "exclamationmark.triangle.fill")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.orange)
-                }
-                .buttonStyle(.plain)
-                .help("Allow Good Display in System Settings > Privacy & Security > Accessibility")
-            }
-
-            Spacer(minLength: 8)
-
-            Button {
-                NSApp.terminate(nil)
-            } label: {
-                Text("Quit")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(.horizontal, 2)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .frame(width: Self.menuWidth)
     }
 }
 
 private struct DisplaySection: View {
     let display: ManagedDisplay
     @ObservedObject var manager: DisplayManager
-    private var percent: Int {
-        Int((display.brightness * 100).rounded())
-    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -113,8 +68,8 @@ private struct DisplaySection: View {
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 10)
-                        .padding(.top, 7)
-                        .padding(.bottom, 2)
+                        .padding(.top, 2)
+                        .padding(.bottom, 6)
                 }
             }
         }
@@ -128,7 +83,7 @@ private struct DisplaySection: View {
                 .frame(width: 21)
 
             Text(display.name)
-                .font(.system(size: 14, weight: .semibold))
+                .font(.system(size: 13.5, weight: .semibold))
                 .foregroundStyle(display.isEnabled ? .primary : .secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -142,37 +97,24 @@ private struct DisplaySection: View {
             .accessibilityLabel("Turn \(display.name) on or off")
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 7)
+        .padding(.vertical, 6)
     }
 
     private var brightnessControls: some View {
-        VStack(spacing: 5) {
-            HStack {
-                Text("Brightness")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                Spacer()
-                Text("\(percent)%")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
+        HStack(spacing: 8) {
+            Image(systemName: "sun.min")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+            BrightnessSlider(value: display.brightness) { value in
+                manager.setBrightness(display, value)
             }
-
-            HStack(spacing: 8) {
-                Image(systemName: "sun.min")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-                BrightnessSlider(value: display.brightness) { value in
-                    manager.setBrightness(display, value)
-                }
-                Image(systemName: "sun.max")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.secondary)
-            }
+            Image(systemName: "sun.max")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
         }
         .padding(.horizontal, 10)
-        .padding(.top, 7)
-        .padding(.bottom, 3)
+        .padding(.top, 2)
+        .padding(.bottom, 6)
     }
 }
 
@@ -189,12 +131,14 @@ private struct BrightnessSlider: NSViewRepresentable {
             action: #selector(Coordinator.valueChanged(_:))
         )
         slider.isContinuous = true
+        slider.trackFillColor = .controlAccentColor
         slider.setAccessibilityLabel("Brightness")
         return slider
     }
 
     func updateNSView(_ slider: NSSlider, context: Context) {
         context.coordinator.onChange = onChange
+        slider.trackFillColor = .controlAccentColor
         if abs(slider.doubleValue - value) > 0.0001 {
             slider.doubleValue = value
         }
@@ -222,9 +166,6 @@ private struct NativeSwitch: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSSwitch {
         let control = NSSwitch()
-        // The popover focuses its first control on open, which draws a focus
-        // ring that makes the off state look like an empty outline.
-        control.refusesFirstResponder = true
         control.target = context.coordinator
         control.action = #selector(Coordinator.valueChanged(_:))
         return control

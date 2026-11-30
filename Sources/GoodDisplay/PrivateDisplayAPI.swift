@@ -34,17 +34,35 @@ enum PrivateDisplayAPI {
     private static let displayInfo: DisplayInfoFn? = symbol("CoreDisplay_DisplayCreateInfoDictionary", in: [coreDisplay])
 
     /// All display slots known to the window server, including disabled displays.
-    static func allDisplayIDs() -> [CGDirectDisplayID] {
-        var ids = [CGDirectDisplayID](repeating: 0, count: 32)
-        var count: UInt32 = 0
-        if let getDisplayList, getDisplayList(32, &ids, &count) == .success {
-            return Array(ids.prefix(Int(count)))
+    /// Returns `nil` if display enumeration fails so callers do not mistake an
+    /// error for zero online displays.
+    static func allDisplayIDs() -> [CGDirectDisplayID]? {
+        if let getDisplayList {
+            var ids = [CGDirectDisplayID](repeating: 0, count: 32)
+            var count: UInt32 = 0
+            let status = getDisplayList(UInt32(ids.count), &ids, &count)
+            if status == .success {
+                return Array(ids.prefix(min(Int(count), ids.count)))
+            }
+            AppLog.write("CGSGetDisplayList failed with CGError \(status.rawValue)")
         }
+
         var onlineCount: UInt32 = 0
-        CGGetOnlineDisplayList(0, nil, &onlineCount)
+        let countStatus = CGGetOnlineDisplayList(0, nil, &onlineCount)
+        guard countStatus == .success else {
+            AppLog.write("CGGetOnlineDisplayList(count) failed with CGError \(countStatus.rawValue)")
+            return nil
+        }
+        guard onlineCount > 0 else { return [] }
+
         var online = [CGDirectDisplayID](repeating: 0, count: Int(onlineCount))
-        CGGetOnlineDisplayList(onlineCount, &online, &onlineCount)
-        return Array(online.prefix(Int(onlineCount)))
+        var actualCount: UInt32 = 0
+        let listStatus = CGGetOnlineDisplayList(onlineCount, &online, &actualCount)
+        guard listStatus == .success else {
+            AppLog.write("CGGetOnlineDisplayList(list) failed with CGError \(listStatus.rawValue)")
+            return nil
+        }
+        return Array(online.prefix(min(Int(actualCount), online.count)))
     }
 
     static func displayInfoDictionary(_ id: CGDirectDisplayID) -> NSDictionary? {
@@ -54,15 +72,46 @@ enum PrivateDisplayAPI {
 
     /// Enables or disables a display for the current login session.
     static func setDisplayEnabled(_ id: CGDirectDisplayID, enabled: Bool) -> Bool {
-        guard let configureDisplayEnabled else { return false }
-        var configuration: CGDisplayConfigRef?
-        guard CGBeginDisplayConfiguration(&configuration) == .success, let configuration else {
+        let onlineBefore = CGDisplayIsOnline(id) != 0
+        let activeBefore = CGDisplayIsActive(id) != 0
+        guard let configureDisplayEnabled else {
+            AppLog.write("setDisplayEnabled id=\(id) enabled=\(enabled) failed: CGSConfigureDisplayEnabled unavailable")
             return false
         }
+
+        var configuration: CGDisplayConfigRef?
+        let beginResult = CGBeginDisplayConfiguration(&configuration)
+        guard beginResult == .success, let configuration else {
+            AppLog.write("setDisplayEnabled id=\(id) enabled=\(enabled) begin=\(beginResult.rawValue) online=\(onlineBefore) active=\(activeBefore)")
+            return false
+        }
+
         let configureResult = configureDisplayEnabled(configuration, id, enabled)
+        guard configureResult == .success else {
+            let cancelResult = CGCancelDisplayConfiguration(configuration)
+            AppLog.write("setDisplayEnabled id=\(id) enabled=\(enabled) stage=\(configureResult.rawValue) cancel=\(cancelResult.rawValue) online=\(onlineBefore) active=\(activeBefore)")
+            return false
+        }
+
         let completeResult = CGCompleteDisplayConfiguration(configuration, .forSession)
-        // kCGErrorIllegalArgument (1001) means the configuration had no effect.
-        return configureResult == .success && (completeResult == .success || completeResult.rawValue == 1001)
+        let onlineAfter = CGDisplayIsOnline(id) != 0
+        let activeAfter = CGDisplayIsActive(id) != 0
+
+        let succeeded: Bool
+        if completeResult == .success {
+            succeeded = true
+        } else if completeResult == .illegalArgument {
+            // kCGErrorIllegalArgument (1001) can indicate a no-op configuration;
+            // only treat it as success when the display already matches the target state.
+            succeeded = onlineAfter == enabled
+        } else {
+            succeeded = false
+        }
+
+        AppLog.write(
+            "setDisplayEnabled id=\(id) enabled=\(enabled) stage=\(configureResult.rawValue) complete=\(completeResult.rawValue) online=\(onlineBefore)->\(onlineAfter) active=\(activeBefore)->\(activeAfter) ok=\(succeeded)"
+        )
+        return succeeded
     }
 
     static func brightness(of id: CGDirectDisplayID) -> Double? {
